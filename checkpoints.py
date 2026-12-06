@@ -61,15 +61,31 @@ def record_outcome(dest_dir, **metrics):
         f.write(json.dumps(entry) + "\n")
 
 
+def _locate(dest_dir):
+    """A checkpoint's folder as it stands now. The log records full paths,
+    which go stale when the project folder is moved; a checkpoint keeps its
+    own folder name, so a stale path is looked up by that name here."""
+    if os.path.isdir(dest_dir):
+        return dest_dir
+    moved = os.path.join(CHECKPOINT_DIR, os.path.basename(dest_dir.replace("\\", "/").rstrip("/")))
+    return moved if os.path.isdir(moved) else dest_dir
+
+
 def list_checkpoints():
     if not os.path.exists(LOG_FILE):
         return []
     with open(LOG_FILE) as f:
-        return [json.loads(line) for line in f if line.strip()]
+        entries = [json.loads(line) for line in f if line.strip()]
+    for entry in entries:
+        for key in ("dir", "outcome_for"):
+            if key in entry:
+                entry[key] = _locate(entry[key])
+    return entries
 
 
 def restore_checkpoint(dest_dir):
     """Copy a checkpoint's files back over the live tracked files."""
+    dest_dir = _locate(dest_dir)
     restored = []
     for name, path in TRACKED_FILES.items():
         src = os.path.join(dest_dir, os.path.basename(path))

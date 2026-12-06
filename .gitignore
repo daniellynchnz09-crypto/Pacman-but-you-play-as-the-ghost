@@ -3,6 +3,7 @@ pacman_history.jsonl
 pacman_decisions.jsonl
 player_ghost_moves.jsonl
 run_counter.txt
+batch_progress.json
 replays/
 replays_archive_*/
 

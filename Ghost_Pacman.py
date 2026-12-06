@@ -1168,6 +1168,33 @@ NEAR_WIN_PELLET_FRACTION = 0.9  # caught with at least this much of the maze eat
 RUN_COUNTER_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "run_counter.txt")
 
 
+# The run of games in hand: a batch of BATCH_GAMES real games (30 unless
+# PACMAN_BATCH_GAMES says otherwise), counted as each one ends and shown
+# beside the speaker button as "Run 12/30". Only games steered by a person in
+# the real game count; one given up half-way (R) does not. The count is kept
+# in batch_progress.json so it carries on the next time the game is opened;
+# once the run is complete a click on the counter starts the next one at 0
+# (or delete the file).
+BATCH_PROGRESS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "batch_progress.json")
+BATCH_GAMES = max(1, int(os.environ.get("PACMAN_BATCH_GAMES", "30")))
+
+
+def _batch_done():
+    try:
+        with open(BATCH_PROGRESS_FILE) as handle:
+            return max(0, int(json.load(handle)["done"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
+def _batch_save(done):
+    try:
+        with open(BATCH_PROGRESS_FILE, "w") as handle:
+            json.dump({"done": int(done)}, handle)
+    except OSError:
+        pass  # nowhere to keep it: the count lasts until the game is closed
+
+
 def _next_run_id():
     try:
         with open(RUN_COUNTER_FILE, "r") as handle:
@@ -4531,6 +4558,173 @@ PACMAN_SURE_KILL_SLACK_MS = float(os.environ.get("PACMAN_SURE_KILL_SLACK_MS", "1
 SURE_KILL_STATS = {"chase": 0}
 
 
+# Forced catches: a move-by-move worst case against the classic ghosts. The cloud (see PACMAN_CLOUD_CLASSIC)
+# samples their luck, and a trap that needs two ghosts each to take one particular turn is in few of its worlds
+# or none. This asks the other question, exactly: for each way open to him, can the ghosts FORCE a catch within
+# PACMAN_FORCED_MOVES of his moves, whatever he does after stepping that way - every classic ghost free to take
+# any turn its rule allows (never back the way it came, unless it must), each moving on its own clock, in the
+# game's own order within a frame (ghosts first)? A search over his moves and theirs from where they stand at
+# the decision, not a sample of futures and not a race to tiles. A way that is forced while another is not is
+# marked down by PACMAN_FORCED_WEIGHT; when every way is forced, or none, it says nothing. It costs about a
+# millisecond a decision.
+# Only while there is no player's ghost to mind: none in the game, or one standing still (then a tile that stays
+# closed). Not under power. Measured against the four classic ghosts alone, 900 simulated games on three sets of
+# seeds: 95.9% cleared against 94.1% without (32 games won that were lost, 16 the other way); with
+# PACMAN_CLOUD_K_ALONE 32 as well 97.3%. He clears as fast as before.
+# With a MOVING player's ghost it stays off, because there it made him worse however that ghost was treated:
+# free to go any way (-3.2 points of maze against a human-like stand-in, -3.8 against a pouncing one), taking the
+# shortest way to him (-3.4 / -4.0), or left out of the search (-3.5 / -1.7: the classic ghosts caught him far
+# less, and the player's ghost that much more - he dodged them into it). 0 moves: off.
+PACMAN_FORCED_MOVES = int(os.environ.get("PACMAN_FORCED_MOVES", "12"))
+PACMAN_FORCED_WEIGHT = float(os.environ.get("PACMAN_FORCED_WEIGHT", "3000"))
+PACMAN_FORCED_NODES = int(os.environ.get("PACMAN_FORCED_NODES", "60000"))  # give up on a way past this (says nothing)
+# A player's ghost that stands idle (2026-12-03). Left alone, the player's ghost walks out and stands by the house
+# door all game: that is how the game is watched with only the classic ghosts playing. He cleared 88% of those
+# games against 97% with no player's ghost at all, and the whole difference was in the last ten pellets (63 s to
+# finish them against 19 s): they lie just above the door, and he went on treating the ghost standing there as a
+# chaser about to pounce, circling until a classic ghost caught him or the clock ran out.
+# PACMAN_IDLE_STATIC_MS: a ghost that has stood still this long although free to move is, until it moves again,
+# played as a ghost nobody is driving - deadly to walk onto, not a chaser (0: off).
+# PACMAN_IDLE_STATIC_WORST: ... but the worst-case check (PACMAN_WORST_WEIGHT) stays on against it, so he keeps in
+# hand the moves a ghost that is only pretending to be idle would need. Without it a ghost that parks and then
+# pounces beats him: against one that stands until he is within 22 guaranteed moves and then chases exactly he
+# cleared 26.0% of 300 games against 46.0% before; with it, 269 of 600 against 276 before. Wider tests (2026-12-06)
+# say the rule still costs a little against a pretender: 692 of 1,500 games against 741 before (about 3 points)
+# against ghosts that pounce from nearer or further off, or that stand for 25 s and play for 20 s by turns; 193 of
+# 600 against 181 (the same) against one that does not stir at all, under power either, until it pounces. A person
+# has not been seen to play this way (no 5 s stand in 74 recorded games).
+# The check is also most of what is left of the gap to a game with no player's ghost: with it off and the standing
+# ghost out of the learned danger terms he cleared 286 of 300 against 281, at a median 127 s against 180 s. No
+# setting in between kept that without giving a pretender far more (a shorter margin with "driven once, driven
+# for the game": 283 of 300, and 53 of 300 against 99 against the ghost that does not stir), so it stays on.
+# PACMAN_FORCED_IDLE: the forced-catch search also runs while the idle-ghost rule (PACMAN_HOLD_FACTOR) is in force,
+# the standing ghost being a ghost that stays where it is (on its own: no difference, 262 of 300 against 264).
+# Measured against a ghost nobody steers over 600 simulated games on two sets of seeds, the same games each time:
+# 528 cleared before (88.0%), 558 now (93.0%; 65 games won that had been lost, 35 the other way), and 2 games ran
+# out of clock where 8 had. He is no quicker for it (median clear 180 and 196 s against 174 s). With a ghost that
+# moves, and with no player's ghost, the games are played move for move as before.
+PACMAN_FORCED_IDLE = os.environ.get("PACMAN_FORCED_IDLE", "1") == "1"
+PACMAN_IDLE_STATIC_MS = int(os.environ.get("PACMAN_IDLE_STATIC_MS", "10000"))
+PACMAN_IDLE_STATIC_WORST = os.environ.get("PACMAN_IDLE_STATIC_WORST", "1") == "1"
+# The last-chance rule (PACMAN_CLOUD_LASTCHANCE_MS) had nothing against stepping onto a tile a ghost stands on, as
+# the normal scoring has. While the idle-ghost rule is in force the marks have only the classic ghosts in them,
+# and they are worked out a move ahead, so on the move his power ran out they still called any ghost harmless: he
+# walked onto the ghost standing in his way (5 of 900 games with a ghost nobody steers). Such a tile now costs
+# what a certain catch costs. 0: as before.
+PACMAN_LASTCHANCE_GHOST_TILE = os.environ.get("PACMAN_LASTCHANCE_GHOST_TILE", "1") == "1"
+_FORCED_TABLES = None
+_FORCED_STATS = {"asked": 0, "split": 0, "all": 0, "gave_up": 0, "nodes": 0, "most": 0}
+
+
+class _ForcedGaveUp(Exception):
+    pass
+
+
+def _forced_tables():
+    global _FORCED_TABLES
+    if _FORCED_TABLES is None:
+        tiles = [(x, y) for y in range(GRID_H) for x in range(GRID_W) if is_open(x, y)]
+        index = {t: i for i, t in enumerate(tiles)}
+        his = [[index[n] for n in pacman_neighbours(t)] for t in tiles]
+        theirs = [[index[n] for n in neighbours(t) if n not in HOUSE_TILES] for t in tiles]
+        dist = []
+        for t in tiles:
+            d = bfs_distances(t)
+            dist.append([d.get(u, 999) for u in tiles])
+        frames = (
+            int(math.ceil(PACMAN_MOVE_GATE / FRAME_MS - 1e-6)), int(math.ceil(AI_GHOST_MOVE_GATE / FRAME_MS - 1e-6)),
+        )
+        _FORCED_TABLES = (index, his, theirs, dist, frames)
+    return _FORCED_TABLES
+
+
+def _forced_ways(position, options, pursuers, moves):
+    """{way: True if the ghosts can force a catch within `moves` of his moves once he steps that way; None if the
+    search gave up}. pursuers: (tile, the tile it came from or None, frames to its next move, kind) with kind
+    0 a classic ghost, 1 one that stays where it is."""
+    index, his, theirs, dist, (fp, fc) = _forced_tables()
+    period = (fc, 10 ** 6)
+    memo = {}
+    count = [0]
+
+    def safe(p, tp, ghosts, left):
+        # (a ghost too far off to reach him in the time left is out of it)
+        ghosts = tuple(g for g in ghosts if dist[g[0]][p] <= left // period[g[3]] + left // fp + 2)
+        if not ghosts:
+            return True
+        step = min(tp, min(g[2] for g in ghosts))
+        if step > left:
+            return True
+        if step:
+            tp -= step
+            left -= step
+            ghosts = tuple((a, b, c - step, k) for a, b, c, k in ghosts)
+        key = (p, tp, ghosts, left)
+        known = memo.get(key)
+        if known is not None:
+            return known
+        count[0] += 1
+        if count[0] > PACMAN_FORCED_NODES:
+            raise _ForcedGaveUp
+        for i, (g, came, c, kind) in enumerate(ghosts):
+            if c == 0:  # a ghost moves first (the game moves the ghosts before him within a frame)
+                ways = [n for n in theirs[g] if n != came] or theirs[g]
+                value = p not in ways
+                if value:
+                    for n in ways:
+                        if not safe(p, tp, ghosts[:i] + ((n, g, period[kind], kind),) + ghosts[i + 1:], left):
+                            value = False
+                            break
+                memo[key] = value
+                return value
+        held = {g[0] for g in ghosts}
+        value = False
+        for n in his[p]:
+            if n not in held and safe(n, fp, ghosts, left):
+                value = True
+                break
+        memo[key] = value
+        return value
+
+    start = tuple((index[t], index.get(came, -1), c, kind) for t, came, c, kind in pursuers if t in index)
+    held = {g[0] for g in start}
+    out = {}
+    for way in options:
+        w = index[way]
+        if w in held:
+            out[way] = True
+            continue
+        before = count[0]
+        try:
+            out[way] = not safe(w, fp, start, moves * fp)
+            used = count[0] - before
+        except _ForcedGaveUp:
+            out[way] = None
+            used = count[0] - before
+            memo = {}
+            count[0] = 0
+            _FORCED_STATS["gave_up"] += 1
+        _FORCED_STATS["nodes"] += used
+        _FORCED_STATS["most"] = max(_FORCED_STATS["most"], used)
+    return out
+
+
+def _forced_pursuers(ghost_positions, sim_state):
+    """Where every ghost that is out stands, where it came from and how many frames until it may move. The
+    player's ghost (slot 0) is only ever in here standing still."""
+    now = sim_state["now"]
+    out = []
+    for slot, tile in enumerate(ghost_positions):
+        if not sim_state["left_house"][slot] or tile in HOUSE_TILES:
+            continue
+        if slot == 0:
+            out.append((tile, None, 10 ** 6, 1))
+            continue
+        wait = max(1, int(math.ceil((sim_state["ghost_last"][slot] + AI_GHOST_MOVE_GATE - now) / FRAME_MS - 1e-6)))
+        out.append((tile, sim_state["ghost_prev"][slot], wait, 0))
+    return out
+
+
 def choose_pacman_step(
     position, ghost_positions, pellets, power_pellets, frightened, weights,
     pacman_direction=(0, 0), prev_ghost_positions=None, perceived_pacman_position=None,
@@ -4604,7 +4798,8 @@ def choose_pacman_step(
     pursuer_active = sim_state is not None and sim_state["player_mode"] != "static" and pursuer is not None
     pursuer_outside = pursuer_active and pursuer not in HOUSE_TILES
     evasion_key = _evasion_key(player_ghost_weights)
-    if frightened and pursuer_active and sim_state["power_until"] - sim_state["now"] <= PURSUER_EXPIRY_CAUTION_MS:
+    if (frightened and (pursuer_active or (PACMAN_CLOUD_POWER and PACMAN_CLOUD_CLASSIC and sim_state is not None))
+            and sim_state["power_until"] - sim_state["now"] <= PURSUER_EXPIRY_CAUTION_MS):
         # Power is about to run out: go back to normal, look-ahead play (the
         # lookahead knows exactly when the ghosts turn dangerous again) and
         # start for the next power pellet instead of being caught mid-hunt.
@@ -5058,7 +5253,9 @@ def choose_pacman_step(
     # What each way guarantees against the worst the player ghost can do
     # (see PACMAN_WORST_WEIGHT). Not while the power lasts.
     worst_marks = None
-    if PACMAN_WORST_WEIGHT and pursuer_active and sim_state["now"] >= sim_state["power_until"]:
+    if (PACMAN_WORST_WEIGHT and sim_state is not None and pursuer is not None
+            and (pursuer_active or (PACMAN_IDLE_STATIC_WORST and sim_state.get("idle_static")))
+            and sim_state["now"] >= sim_state["power_until"]):
         worst_marks = _worst_case_marks(
             options, pursuer, sim_state["left_house"][0], sim_state["ghost_last"][0], sim_state["now"],
             power_pellets,
@@ -5079,11 +5276,46 @@ def choose_pacman_step(
             flip_streak += 1
         if flip_streak:
             flip_tile = trail[-2]
-    # What the cloud of likely ghosts says about each way (see PACMAN_CLOUD_MODE). Not while the power lasts.
+    # What the cloud of likely ghosts says about each way (see PACMAN_CLOUD_MODE). Not while the power lasts,
+    # but for its last stretch, which is played as normal moves (see PACMAN_CLOUD_POWER).
     cloud_risk = None
-    if _CLOUD_MARKS["at"] == position and pursuer_active and sim_state["now"] >= sim_state["power_until"]:
+    if (_CLOUD_MARKS["at"] == position and (pursuer_active or PACMAN_CLOUD_CLASSIC)
+            and (sim_state["now"] >= sim_state["power_until"] or (PACMAN_CLOUD_POWER and not frightened))):
         cloud_risk = _CLOUD_MARKS["risk"]
         cloud_best = min(cloud_risk.get(step, 1.0) for step in options)
+    if cloud_risk is not None and targets and (
+            (PACMAN_CLOUD_FINISH and _CLOUD_MARKS["free"]
+             and len(pellets) + len(power_pellets) <= PACMAN_CLOUD_FINISH)
+            or (PACMAN_CLOUD_LASTCHANCE_MS
+                and sim_state["now"] - sim_state["start"] >= STALEMATE_LIMIT - PACMAN_CLOUD_LASTCHANCE_MS)):
+        # The last pellets, or the last of the clock (see PACMAN_CLOUD_FINISH, PACMAN_CLOUD_LASTCHANCE_MS): the
+        # marks say what is safe, the nearest pellet the rest.
+        best_step, best_score = options[0], float("-inf")
+        for step in options:
+            distances = pacman_bfs_distances(step)
+            score = -PACMAN_CLOUD_WEIGHT * (cloud_risk.get(step, 1.0) - cloud_best)
+            score -= PACMAN_CLOUD_FINISH_PULL * min((distances[t] for t in targets if t in distances), default=10_000)
+            if PACMAN_LASTCHANCE_GHOST_TILE and not frightened and step in ghost_positions:
+                score -= PACMAN_CLOUD_WEIGHT  # a ghost stands there now, and it is not frightened
+            score += random.random() * 0.2
+            if PACMAN_DECISION_TRACE is not None:
+                PACMAN_DECISION_TRACE.append([step[0], step[1], round(float(score), 1)])
+            if score > best_score:
+                best_score, best_step = score, step
+        return best_step
+    # Which ways the classic ghosts could force a catch down, whatever he did next (see PACMAN_FORCED_MOVES).
+    forced = None
+    if (PACMAN_FORCED_MOVES and sim_state is not None and len(options) > 1
+            and (not pursuer_active or (PACMAN_FORCED_IDLE and sim_state.get("hold_until", 0) > sim_state["now"]))
+            and sim_state["now"] >= sim_state["power_until"]):
+        forced = _forced_ways(position, options, _forced_pursuers(ghost_positions, sim_state), PACMAN_FORCED_MOVES)
+        _FORCED_STATS["asked"] += 1
+        if all(v for v in forced.values()):
+            _FORCED_STATS["all"] += 1
+        if not any(v for v in forced.values()) or not any(v is False for v in forced.values()):
+            forced = None  # every way forced, or none: nothing to choose between
+        else:
+            _FORCED_STATS["split"] += 1
     best_step, best_score = options[0], float("-inf")
     for step in options:
         distances = pacman_bfs_distances(step)
@@ -5135,6 +5367,8 @@ def choose_pacman_step(
         score -= weights["loop_escape_weight"] * loop_revisit_count
         if cloud_risk is not None:
             score -= PACMAN_CLOUD_WEIGHT * (cloud_risk.get(step, 1.0) - cloud_best)
+        if forced is not None and forced[step]:
+            score -= PACMAN_FORCED_WEIGHT
         if worst_marks is not None:
             score -= min(PACMAN_WORST_CLIP, PACMAN_WORST_WEIGHT * (worst_best - worst_marks[step]))
             if PACMAN_WORST_DEAD and step in _WORST_DEAD_STEPS:
@@ -5628,7 +5862,9 @@ PACMAN_CLOUD_WEIGHT = float(os.environ.get("PACMAN_CLOUD_WEIGHT", "1200"))
 # A way down which no line of play survives the cloud is marked 1 to 2 by how soon the end comes (0: all such
 # ways are marked 1 alike; measured +0.5 points better than that against the stand-in, no worse elsewhere).
 PACMAN_CLOUD_LASTING = os.environ.get("PACMAN_CLOUD_LASTING", "1") == "1"
-_CLOUD_MARKS = {"at": None, "risk": None}  # the marks for the decision in hand: his tile, {way: risk}
+# the marks for the decision in hand: his tile, {way: risk}, and whether there is no player's ghost to mind
+# (none in the game, or one waiting in the house)
+_CLOUD_MARKS = {"at": None, "risk": None, "free": False}
 # Pincers: the room he is left with (PACMAN_CLOUD_ROOM). The marks above only count the ghosts of the cloud that
 # catch him WITHIN the search's 12 moves. Taken apart (99 catches in 100 simulated games against a person-like
 # ghost), 79 came from two sides at once, 71 of them the player's ghost on one and a classic ghost on the other;
@@ -5659,6 +5895,93 @@ _CLOUD_ROOM_DANGER = (
     (1.00, 1.00, 0.95, 0.86, 0.84, 0.69, 0.68, 0.61, 0.40, 0.40, 0.40, 0.32, 0.32, 0.30, 0.28, 0.16, 0.12, 0.08, 0.08,
      0.08, 0.08) + (0.06,) * 9 + (0.05,) * 5 + (0.04,) * 3 + (0.02,) * 16 + (0.01,) * 7
 )
+# The classic ghosts' own luck (PACMAN_CLOUD_CLASSIC). At every junction a classic ghost takes a way at random
+# 30% of the time, and the search above gave each of them one fixed line - the way its rule says - so a line of
+# his that passed a tile from a ghost which "would turn off" counted as free, and one blocked by a ghost that
+# might well have wandered off counted as lost. With this on, each of the cloud's worlds has its own four classic
+# ghosts as well, moved by the game's own rule with their own luck at each junction; a world is lost when ANY
+# ghost catches him in it, and his room where a line ends is taken against that world's ghosts. It also gives him
+# the cloud when there is no player's ghost in the game at all (a test with the classic ghosts alone).
+# "1": in every game. "alone": only when there is no player's ghost to follow - none in the game, or one that
+# is standing still (see PACMAN_CLOUD_IDLE); with one that moves, the classic ghosts keep their one fixed line
+# each. "0": never.
+# Measured over 300 simulated games each, on the same games. The classic ghosts alone: 87.3% of the games cleared
+# without it, 91.0% with it. With a person's ghost in the game it does not help: against the stand-in that plays
+# like a person 69.2% -> 67.5% of the maze eaten (281 games), with more of the catches made by classic ghosts,
+# although the marks then see those catches coming far more often. Hence "alone".
+PACMAN_CLOUD_CLASSIC = os.environ.get("PACMAN_CLOUD_CLASSIC", "alone") in ("1", "alone")
+PACMAN_CLOUD_CLASSIC_ALWAYS = os.environ.get("PACMAN_CLOUD_CLASSIC", "alone") == "1"
+# While a person's ghost stands still (the idle-ghost rule, see PACMAN_HOLD_FACTOR) no model of a person fits it,
+# and he used to play on without the cloud. With this on he then has the cloud of the classic ghosts alone, the
+# player's ghost in it a ghost that stays where it is (walking onto it still loses).
+# Measured with a ghost nobody steers (it walks out of the house and stands by the door all game), 300 games:
+# 63.3% cleared before; 76.0% with this, the catches by classic ghosts down from 73 to 33; 86.0% with the last
+# chance below as well. Against ghosts that keep moving it never comes into play.
+PACMAN_CLOUD_IDLE = os.environ.get("PACMAN_CLOUD_IDLE", "1") == "1"
+# How many moves ahead the marks search looks when the classic ghosts are all it has to follow. Their moves are
+# known but for their luck, so looking further pays (12 moves: 91.0% of 300 games cleared, 20: 92.7%, 28: 95.0%;
+# 28 with the two repairs below: 94.3%, the same within what 300 games can tell). Against a person's ghost it
+# does not (20 moves were no better than 12), and PACMAN_CLOUD_DEPTH stays as it is there. In a real game the
+# search narrows itself to the thinking time there is, so the depth costs width, not lateness.
+PACMAN_CLOUD_DEPTH_ALONE = int(os.environ.get("PACMAN_CLOUD_DEPTH_ALONE", "28"))
+# How many worlds the cloud has when the classic ghosts are all it has to follow (PACMAN_CLOUD_K otherwise). Each
+# world is one run of their luck, and the marks are shares of the worlds: with 16, a way that loses in one world
+# in twenty often shows as safe. 900 simulated games on three sets of seeds: 96.7% cleared with 32 against 94.1%
+# with 16. In a real game the search narrows itself to the thinking time there is, so more worlds cost width.
+PACMAN_CLOUD_K_ALONE = int(os.environ.get("PACMAN_CLOUD_K_ALONE", "32"))
+# Of the lines the search keeps at each move, at most this many may end on the same tile (for the same first
+# step). Lines that differ only in which pellets they ate otherwise crowd out the ones that go somewhere else.
+# 0: no such limit. (OFF: with 2, the classic ghosts alone were cleared as often as without - 91.0% both ways.)
+PACMAN_CLOUD_SPOT = int(os.environ.get("PACMAN_CLOUD_SPOT", "0"))
+# The end of his power. A scared classic ghost wanders at random, and the worlds above had it stand still: he
+# would walk up beside one that had in fact just wandered a tile nearer, and it stepped onto him the moment the
+# power ran out. With this on, the scared ghosts of each world wander as the game's do, the marks also count in
+# the last PURSUER_EXPIRY_CAUTION_MS of his power, and with no player's ghost in the game that last stretch is
+# played as normal moves too (as it already was with one).
+PACMAN_CLOUD_POWER = os.environ.get("PACMAN_CLOUD_POWER", "1") == "1"
+# The last pellet. The search for the marks did not know that eating the last pellet ends the game: a line that
+# cleared the maze was played on, could still "lose" worlds after it had won, and was charged for the room it
+# was left with. Two tiles from the last two pellets he would turn away because of what came after them, and
+# then wander for most of a minute with the ghosts in permanent chase. With this on such a line stops there:
+# its mark is what it lost on the way, and no more.
+# Measured, the two repairs together (classic ghosts alone, 300 games, 12 moves deep): 272 games cleared against
+# 273 - the losses with 8 pellets or fewer left fell from 14 to 7, and the run happened to lose more games early,
+# which the repairs have no hand in; 300 games cannot tell a few points apart. With a person's ghost in the game
+# nothing changes (-0.3 and +0.3 points of maze against the two stand-ins, 300 games each).
+PACMAN_CLOUD_WIN = os.environ.get("PACMAN_CLOUD_WIN", "1") == "1"
+# The last pellets. His move-by-move scoring is full of older rules of thumb that keep him away from ghosts by
+# distance alone; with a handful of pellets left on the far side of the maze they had him circle for 20 to 60
+# seconds with every way marked safe, the ghosts in permanent chase all the while. With this many pellets (power
+# pellets included) or fewer left, and the marks in hand, he takes the way the marks like best and, among ways
+# marked alike, the one nearest a pellet (PACMAN_CLOUD_FINISH_PULL points a tile against PACMAN_CLOUD_WEIGHT
+# points for a way that loses every world). Only while there is no player's ghost to mind - none in the game,
+# or one waiting in the house: a ghost standing still outside the house is a guard, and the marks take it to
+# stay where it is. 0: off.
+# OFF: it finishes sooner (five slow games cleared in 85-108 s, not 143-166 s) but loses more. The marks are
+# worked out during his previous move, so they do not know of a ghost that has turned his way since; the older
+# scoring looks at where the ghosts stand now and covers that, and this rule goes round it. With the classic
+# ghosts alone, 28 moves deep, 8 of the 17 losses in the first 169 games of 300 came under this rule (the same
+# search without it lost 17 games in all 300).
+PACMAN_CLOUD_FINISH = int(os.environ.get("PACMAN_CLOUD_FINISH", "0"))
+# The last chance. A game not cleared in STALEMATE_LIMIT is lost exactly as if he had been caught, and he used to
+# let the clock run out rather than go near a ghost standing guard over the last pellets (a ghost parked outside
+# the house door, with two pellets beside it, for minutes on end). For the last this-many milliseconds of the
+# clock, with the marks in hand, he plays by the marks and the nearest pellet alone, as the finish rule above
+# does: there is nothing left to lose by it. 0: off.
+# Measured in the 300 games with the ghost nobody steers: 39 ran out of clock without it; with it 30 of those
+# were cleared, 7 ended with him caught and 2 still ran out. A game that ends earlier is not touched by it.
+PACMAN_CLOUD_LASTCHANCE_MS = int(os.environ.get("PACMAN_CLOUD_LASTCHANCE_MS", "45000"))
+PACMAN_CLOUD_FINISH_PULL = float(os.environ.get("PACMAN_CLOUD_FINISH_PULL", "10"))
+# A second opinion. The mark of a way is the smallest share of worlds lost by any of the lines the search kept
+# down it - the best of some dozens of lines, each judged on the same PACMAN_CLOUD_K worlds. The best of many
+# on a small sample is partly luck (a line that happens to dodge just these 16 futures), so the marks flatter
+# him. With this at N > 0 the PACMAN_CLOUD_CHECK_LINES best lines of each way are played again against N worlds
+# the search never saw, and the mark is the best of those second results. 0: off.
+# (OFF, and not yet tried in play: the second opinion came out 15-20% above the first - a mark of 0.020 became
+# 0.024 against the classic ghosts alone, 0.086 became 0.097 with a person's ghost - which is small.)
+PACMAN_CLOUD_CHECK = int(os.environ.get("PACMAN_CLOUD_CHECK", "0"))
+PACMAN_CLOUD_CHECK_LINES = int(os.environ.get("PACMAN_CLOUD_CHECK_LINES", "3"))
+_CLOUD_CHECK_STATS = {"lines": 0, "search": 0.0, "checked": 0.0}  # (how far apart the two opinions are)
 # Learning from the games as they are played (PACMAN_CLOUD_LEARN). The odds file is a picture of the player as
 # they were when it was fitted; people change (this player's style did, between the first 98 recorded games and
 # the later ones). So after every game the moves the player's ghost made in it are used to move the weights of
@@ -5932,6 +6255,8 @@ class _Cloud(object):
         self.DYW = self.DY[:4][None, :]
         self.GH_MS, self.PAC_MS = GHOST_MOVE_DELAY, PACMAN_MOVE_DELAY
         self.DANGER = np.array(_CLOUD_ROOM_DANGER, dtype=float)
+        self.SCHED_END = np.array([end for end, _scatter in planner.sched], dtype=np.int64)
+        self.SCHED_SCATTER = np.array([scatter for _end, scatter in planner.sched] + [False], dtype=bool)
         self.set_weights(weights)
         self.learning = None
         if learn is not None and PACMAN_CLOUD_LEARN != "0":
@@ -6359,6 +6684,135 @@ class _Cloud(object):
                 if not again.any():
                     break
         return a.reshape(E, K, _CF_COUNT)
+
+    # ---- the classic ghosts' own luck (see PACMAN_CLOUD_CLASSIC) -------------
+    def classic_root(self, g, K):
+        """The four classic ghosts as the game has them (`g`: the planner's
+        ghosts, the player's first), once for each of K worlds:
+        [1, K, 4, (tile, previous tile, frame of its last move, has left)]."""
+        np = self.np
+        row = [[tile, prev, last, int(left)] for tile, prev, last, left in g[1:5]]
+        return np.tile(np.array(row, dtype=np.int64), (1, K, 1, 1))
+
+    def advance_classic(self, B, alive, step, head_x, head_y, now, P2, seen_tile, seen_x, seen_y, seen_at, rel, draws):
+        """Every classic ghost of every world in `B` ([lines, K, 4, 4]) over
+        one move of Pac-Man: he steps to `step` heading (head_x, head_y) at
+        frame `now`, with power until `P2`; until frame `seen_at` the ghosts
+        still aim by their last sighting of him (`seen_tile`, heading
+        seen_x / seen_y) - one entry per line. `alive` ([lines, K]): the
+        worlds he is still alive in. `draws`: [2, 4, K] numbers between 0 and
+        1, each ghost's luck in each world (does it blunder; which way then).
+        The same rules as Game.move_ai_ghosts, less one thing: two ghosts on
+        one tile are not steered apart. (Without PACMAN_CLOUD_POWER a scared
+        ghost stands still.) Returns (the new array, the new `alive`)."""
+        np = self.np
+        planner = self.planner
+        E, K = B.shape[0], B.shape[1]
+        b = B.reshape(E * K, 4, 4).copy()
+        live = alive.reshape(E * K).copy()
+        stp = np.repeat(step, K)
+        P = np.repeat(P2, K)
+        fresh_at = np.repeat(seen_at, K)
+        new_x, new_y = self.CX[stp], self.CY[stp]
+        new_hx, new_hy = np.repeat(head_x, K), np.repeat(head_y, K)
+        old_tile = np.repeat(seen_tile, K)
+        old_x, old_y = self.CX[old_tile], self.CY[old_tile]
+        old_hx, old_hy = np.repeat(seen_x, K), np.repeat(seen_y, K)
+        PAC, AI, AIF, RESPAWN = planner.PAC, planner.AI, planner.AIF, planner.RESPAWN
+        end = now + PAC
+        world = np.arange(E * K) % K
+        for i in range(4):
+            home, release = planner.HOME[i + 1], rel[i + 1]
+            if now >= release:
+                on = b[:, i, 0] == stp  # he walks onto it
+                if on.any():
+                    eat = on & (now < P)
+                    live &= ~(on & ~eat)
+                    if eat.any():
+                        b[eat, i, 0] = home
+                        b[eat, i, 1] = home
+                        b[eat, i, 2] = now + RESPAWN
+                        b[eat, i, 3] = 0
+            last = b[:, i, 2]
+            due = np.where(last + AIF >= P, np.maximum(last + AI, P), last + AIF)
+            due = np.maximum(due, release)
+            due = np.where(due <= now, now + 1, due)
+            moves = due <= end
+            scared = moves & (due < P)
+            if PACMAN_CLOUD_POWER:
+                rows = np.nonzero(moves)[0]  # a scared ghost wanders: any way it may take, as likely as another
+            else:
+                if scared.any():
+                    b[scared, i, 2] = due[scared]  # (stands still)
+                rows = np.nonzero(moves & ~scared)[0]
+            if not len(rows):
+                continue
+            d = due[rows]
+            sc = scared[rows]
+            tile = b[rows, i, 0]
+            prev = b[rows, i, 1]
+            left = b[rows, i, 3] == 1
+            nt = self.EXIT[tile]  # in the house: the walk out
+            if left.any():
+                r2 = rows[left]
+                t2, d2 = tile[left], d[left]
+                ways = self.WAY[t2]
+                valid = ways >= 0
+                forward = valid & (ways != prev[left][:, None])
+                cands = np.where(forward.any(axis=1)[:, None], forward, valid)  # never back the way it came, if it can help it
+                count = cands.sum(axis=1)
+                fresh = fresh_at[r2] <= d2
+                px, py = np.where(fresh, new_x[r2], old_x[r2]), np.where(fresh, new_y[r2], old_y[r2])
+                hx, hy = np.where(fresh, new_hx[r2], old_hx[r2]), np.where(fresh, new_hy[r2], old_hy[r2])
+                if i == 0:
+                    tx, ty = px, py
+                elif i == 1:
+                    tx = np.clip(px + PINKY_AMBUSH_DISTANCE * hx, 0, GRID_W - 1)
+                    ty = np.clip(py + PINKY_AMBUSH_DISTANCE * hy, 0, GRID_H - 1)
+                elif i == 2:
+                    blinky = b[r2, 0, 0]  # (where Blinky stands now: it has already moved)
+                    tx = np.clip(2 * (px + INKY_PIVOT_DISTANCE * hx) - self.CX[blinky], 0, GRID_W - 1)
+                    ty = np.clip(2 * (py + INKY_PIVOT_DISTANCE * hy) - self.CY[blinky], 0, GRID_H - 1)
+                else:
+                    shy = np.abs(self.CX[t2] - px) + np.abs(self.CY[t2] - py) <= CLYDE_SCATTER_RADIUS
+                    tx = np.where(shy, CLYDE_SCATTER_CORNER[0], px)
+                    ty = np.where(shy, CLYDE_SCATTER_CORNER[1], py)
+                scatter = self.SCHED_SCATTER[np.searchsorted(self.SCHED_END, d2, side="right")]
+                tx = np.where(scatter, AI_GHOST_SCATTER_CORNERS[i][0], tx)
+                ty = np.where(scatter, AI_GHOST_SCATTER_CORNERS[i][1], ty)
+                c0 = np.where(cands, ways, 0)
+                far = (self.CX[c0] - tx[:, None]) ** 2 + (self.CY[c0] - ty[:, None]) ** 2
+                best = np.where(cands, far, 10 ** 9).argmin(axis=1)
+                # a blunder: any of the ways it may take, the right one included
+                slip = ((draws[0, i][world[r2]] < AI_GHOST_MISTAKE_CHANCE) | sc[left]) & (count > 1)
+                kth = np.minimum((draws[1, i][world[r2]] * count).astype(np.int64), np.maximum(count - 1, 0))
+                order = np.cumsum(cands, axis=1) - 1
+                lucky = (cands & (order == kth[:, None])).argmax(axis=1)
+                pick = np.where(slip, lucky, best)
+                to = ways[np.arange(len(pick)), pick]
+                nt = nt.copy()
+                nt[left] = np.where(count > 0, to, t2)
+            stay = nt == tile
+            hit = ~stay & (nt == stp[rows])
+            if hit.any():
+                live[rows[hit & ~sc]] = False
+            if stay.any():
+                b[rows[stay], i, 2] = d[stay]
+            go = ~stay
+            if go.any():
+                r3 = rows[go]
+                b[r3, i, 1] = tile[go]
+                b[r3, i, 0] = nt[go]
+                b[r3, i, 2] = d[go]
+                b[r3, i, 3] = (left[go] | ~self.HOUSE[nt[go]]).astype(np.int64)
+            fed = hit & sc  # it wandered onto him while still scared: eaten
+            if fed.any():
+                r4 = rows[fed]
+                b[r4, i, 0] = home
+                b[r4, i, 1] = home
+                b[r4, i, 2] = d[fed] + RESPAWN
+                b[r4, i, 3] = 0
+        return b.reshape(E, K, 4, 4), live.reshape(E, K)
 
 
 _PLAN_CAUGHT = "caught"
@@ -6870,7 +7324,7 @@ class _Planner(object):
         cloud = self.model.cloud = self.model.cloud.built()
         np = cloud.np
         pos, g, perc, P, now, pm, ppm = state
-        K = PACMAN_CLOUD_K
+        K = PACMAN_CLOUD_K_ALONE if track is None else PACMAN_CLOUD_K
         NB, BIT, PAC, POWER, GH, NBMASK = self.NB, self.BIT, self.PAC, self.POWER, self.GH, self.NBMASK
         ply, nearest = self.ply, self.nearest
         w_gap, gap_cap, w_risk, w_near = PACMAN_PLANNER_GAP, PACMAN_PLANNER_GAP_CAP, PACMAN_PLANNER_RISK, PACMAN_PLANNER_NEAR
@@ -6882,7 +7336,17 @@ class _Planner(object):
         GDm, PD = cloud.GDm, cloud.PD999
         DIRIDX = cloud.DIRIDX
         rng = np.random.RandomState(12345)  # the same luck in every search: lines are compared like with like
-        A = cloud.root(g[0], track, K)
+        # each world has its own classic ghosts too
+        joint = marks and PACMAN_CLOUD_CLASSIC and (PACMAN_CLOUD_CLASSIC_ALWAYS or track is None)
+        if track is None:
+            # no player's ghost in this game: the cloud is the classic ghosts' own luck only (its ghost never moves)
+            root_ghost, root_track = (g[0][0], g[0][1], 10 ** 8, False), _CloudTrack().fields()
+        else:
+            root_ghost, root_track = g[0], track
+        A = cloud.root(root_ghost, root_track, K)
+        Bc = cloud.classic_root(g, K) if joint else None
+        g_root, now_root = g, now
+        PERC, HEAD, DIRS = self.PERC, self.HEAD, self.DIRS
         total = bin(pm).count("1")
         pp_tiles = [i for i in range(self.N) if ppm >> i & 1]
         # node: as in search()
@@ -6896,10 +7360,13 @@ class _Planner(object):
         mark_depth = 0 if forced is None else 1
         mark_ways = None
         lasted = {}  # way at the marked decision -> how deep some line down it got with him alive
+        won = {}  # way at the marked decision -> the share lost by its best line that clears the maze
         cloud_depth = PACMAN_CLOUD_DEPTH + mark_depth if marks else PACMAN_CLOUD_DEPTH
+        if joint and track is None:
+            cloud_depth = PACMAN_CLOUD_DEPTH_ALONE + mark_depth
         while now < stale and depth < cloud_depth:
             later = now + PAC
-            pend, par, step_l, sdir_l, P2_l = [], [], [], [], []
+            pend, par, step_l, sdir_l, P2_l, seen_l = [], [], [], [], [], []
             for row, node in enumerate(level):
                 _score, pos, g, perc, P, pm, ppm, eaten, _parent, _step, riskacc, npp_here = node[:12]
                 if depth == mark_depth and mark_ways is None:
@@ -6916,7 +7383,17 @@ class _Planner(object):
                             ppm2 = ppm ^ bit
                             P2 = now + POWER
                             npp -= 1
-                    r = ply(pos, step, g, perc, P2, now, pm2, ppm2, False, True)
+                    if joint:
+                        # the classic ghosts are moved world by world below; here only what they will see of him
+                        ptile, pdir, plast = perc
+                        seen_at = plast + PERC
+                        if seen_at < HEAD:
+                            seen_at = HEAD
+                        heading = DIRS[(pos, step)]
+                        r = (g, (step, heading, seen_at) if seen_at <= later else perc, 0.0)
+                        seen_l.append((ptile, pdir[0], pdir[1], seen_at, heading[0], heading[1]))
+                    else:
+                        r = ply(pos, step, g, perc, P2, now, pm2, ppm2, False, True)
                     nodes += 1
                     if r is None:
                         continue
@@ -6927,6 +7404,25 @@ class _Planner(object):
                             return "clear", self._path(node) + [step], nodes, depth + 1, e2
                         continue
                     if r is _PLAN_CAUGHT:
+                        continue
+                    if pm2 == 0 and marks and PACMAN_CLOUD_WIN and depth >= mark_depth:
+                        # the last pellet: the game is over as he steps onto it, lost only in the worlds where a
+                        # ghost stands there
+                        first = step if depth == mark_depth else node[12]
+                        ghosts = A[row]
+                        mine = ghosts[:, _CF_ALIVE] == 1
+                        lost = 0
+                        if now >= P2:
+                            there = mine & (ghosts[:, _CF_TILE] == step)
+                            if joint:
+                                there = there | (mine & (Bc[row][:, :, 0] == step).any(axis=1))
+                            lost = int(there.sum())
+                        share_lost = node[13] + lost / float(K)
+                        if share_lost < won.get(first, 9.0):
+                            won[first] = share_lost
+                        lasted[first] = depth + 1
+                        if joint:
+                            seen_l.pop()
                         continue
                     g2, perc2, risk = r
                     r2 = riskacc
@@ -6952,6 +7448,12 @@ class _Planner(object):
             before = A[par_a]
             A2 = cloud.advance(before, step_a, np.array(sdir_l, dtype=np.int64), now, P2_a, rng.random_sample((2, K)))
             nodes += E
+            if joint:
+                seen = np.array(seen_l, dtype=np.int64)
+                B2, still = cloud.advance_classic(
+                    Bc[par_a], A2[:, :, _CF_ALIVE] == 1, step_a, seen[:, 4], seen[:, 5], now, P2_a,
+                    seen[:, 0], seen[:, 1], seen[:, 2], seen[:, 3], self.rel, rng.random_sample((2, 4, K)))
+                A2[:, :, _CF_ALIVE] = still
             alive = A2[:, :, _CF_ALIVE] == 1
             n_alive = alive.sum(axis=1)
             died = ((before[:, :, _CF_ALIVE] == 1).sum(axis=1) - n_alive) / float(K)
@@ -6996,7 +7498,15 @@ class _Planner(object):
                 # every way open at the decision keeps its share of the lines: each has to be judged
                 ways = max(1, len(set(pair[0][12] for pair in items)))
                 quota, kept, rest = max(2, width // ways), {}, []
+                spot, crowd = {}, PACMAN_CLOUD_SPOT
                 for pair in items:
+                    if crowd:
+                        # (lines that differ only in which pellets they ate end on the same tile: a few are enough)
+                        where = (pair[0][1], pair[0][12])
+                        seen_here = spot.get(where, 0)
+                        if seen_here >= crowd:
+                            continue
+                        spot[where] = seen_here + 1
                     c = kept.get(pair[0][12], 0)
                     if c < quota:
                         kept[pair[0][12]] = c + 1
@@ -7020,6 +7530,8 @@ class _Planner(object):
                 level.append(item)
                 rows.append(e)
             A = A2[np.array(rows, dtype=np.int64)]
+            if joint:
+                Bc = B2[np.array(rows, dtype=np.int64)]
             best_seen = level[0]
             depth += 1
             now += PAC
@@ -7030,14 +7542,38 @@ class _Planner(object):
         if marks:
             leaf = None
             if PACMAN_CLOUD_ROOM and level and depth > mark_depth:
-                leaf = self.cloud_room(cloud, level, A, now)  # the danger of where each line leaves him
+                leaf = self.cloud_room(cloud, level, A, now, Bc)  # the danger of where each line leaves him
             risk = {}
+            totals = []
             for row, node in enumerate(level):
+                total = node[13] if leaf is None else node[13] + PACMAN_CLOUD_ROOM * float(leaf[row])
+                totals.append(total)
                 if node[12] < 0:
                     continue
-                total = node[13] if leaf is None else node[13] + PACMAN_CLOUD_ROOM * float(leaf[row])
                 if total < risk.get(node[12], 9.0):
                     risk[node[12]] = total
+            if PACMAN_CLOUD_CHECK and risk and depth > mark_depth:
+                # the best few lines of each way, played again against worlds the search never saw
+                by_way = {}
+                for row, node in enumerate(level):
+                    if node[12] >= 0:
+                        by_way.setdefault(node[12], []).append((totals[row], row))
+                chosen = []
+                for way in by_way:
+                    chosen.extend(row for _total, row in sorted(by_way[way])[:max(1, PACMAN_CLOUD_CHECK_LINES)])
+                again = self.cloud_check(
+                    cloud, [level[row] for row in chosen], root_ghost, root_track, g_root, now_root, joint)
+                risk = {}
+                for row, total in zip(chosen, again):
+                    _CLOUD_CHECK_STATS["lines"] += 1
+                    _CLOUD_CHECK_STATS["search"] += totals[row]
+                    _CLOUD_CHECK_STATS["checked"] += float(total)
+                    way = level[row][12]
+                    if total < risk.get(way, 9.0):
+                        risk[way] = float(total)
+            for way, share_lost in won.items():
+                if share_lost < risk.get(way, 9.0):
+                    risk[way] = share_lost
             out = []
             reach = float(max(1, depth))
             for way in (mark_ways or ()):
@@ -7148,13 +7684,65 @@ class _Planner(object):
                 break
         return "partial", self._path(best_seen), nodes, depth, best_seen[7]
 
-    def cloud_room(self, cloud, level, A, now):
+    def cloud_check(self, cloud, lines, root_ghost, root_track, g_root, now, joint):
+        """The lines `lines` of a marks search (its nodes, each with its
+        line behind it) played again from the root against
+        PACMAN_CLOUD_CHECK fresh worlds: for each, the share of those worlds
+        he is caught in plus the danger of where it leaves him, as the
+        search's own marks are made up."""
+        np = cloud.np
+        K = PACMAN_CLOUD_CHECK
+        chains = []
+        for node in lines:
+            chain = []
+            while node is not None and node[9] >= 0:
+                chain.append(node)
+                node = node[8]
+            chain.append(node)  # the root
+            chain.reverse()
+            chains.append(chain)
+        E = len(chains)
+        A = np.repeat(cloud.root(root_ghost, root_track, K), E, axis=0)
+        Bc = np.repeat(cloud.classic_root(g_root, K), E, axis=0) if joint else None
+        rng = np.random.RandomState(54321)
+        PAC, PERC, HEAD, DIRS, DIRIDX = self.PAC, self.PERC, self.HEAD, self.DIRS, cloud.DIRIDX
+        for d in range(1, len(chains[0])):
+            step_l, sdir_l, P2_l, seen_l = [], [], [], []
+            for chain in chains:
+                before, node = chain[d - 1], chain[d]
+                step_l.append(node[1])
+                sdir_l.append(DIRIDX.get((before[1], node[1]), 4))
+                P2_l.append(node[4])
+                if joint:
+                    ptile, pdir, plast = before[3]
+                    seen_at = plast + PERC
+                    if seen_at < HEAD:
+                        seen_at = HEAD
+                    heading = DIRS[(before[1], node[1])]
+                    seen_l.append((ptile, pdir[0], pdir[1], seen_at, heading[0], heading[1]))
+            step_a = np.array(step_l, dtype=np.int64)
+            P2_a = np.array(P2_l, dtype=np.int64)
+            A = cloud.advance(A, step_a, np.array(sdir_l, dtype=np.int64), now, P2_a, rng.random_sample((2, K)))
+            if joint:
+                seen = np.array(seen_l, dtype=np.int64)
+                Bc, still = cloud.advance_classic(
+                    Bc, A[:, :, _CF_ALIVE] == 1, step_a, seen[:, 4], seen[:, 5], now, P2_a,
+                    seen[:, 0], seen[:, 1], seen[:, 2], seen[:, 3], self.rel, rng.random_sample((2, 4, K)))
+                A[:, :, _CF_ALIVE] = still
+            now += PAC
+        lost = 1.0 - (A[:, :, _CF_ALIVE] == 1).sum(axis=1) / float(K)
+        if PACMAN_CLOUD_ROOM:
+            lost = lost + PACMAN_CLOUD_ROOM * self.cloud_room(cloud, lines, A, now, Bc)
+        return lost
+
+    def cloud_room(self, cloud, level, A, now, Bc=None):
         """For each line of the search as it stands (`level`, with its cloud
         `A`, at frame `now`): the danger of where it leaves him - over the
         ghosts of the cloud still after him, the chance of being caught soon
         that goes with the room he has there (the tiles he reaches before
         that ghost or any classic ghost that is out, each at its own speed:
-        see PACMAN_CLOUD_ROOM). Nothing while his power lasts."""
+        see PACMAN_CLOUD_ROOM). With `Bc` the classic ghosts are each world's
+        own (see PACMAN_CLOUD_CLASSIC). Nothing while his power lasts."""
         np = cloud.np
         PD = cloud.PD999
         K = A.shape[1]
@@ -7162,16 +7750,23 @@ class _Planner(object):
         pos = np.array([node[1] for node in level], dtype=np.int64)
         powered = np.array([now < node[4] for node in level], dtype=bool)
         t_pac = PD[pos] * self.PAC
-        soon = np.full(t_pac.shape, never, dtype=np.int64)
-        for i in range(1, 5):
-            out = np.array([node[2][i][3] for node in level], dtype=bool)
-            if out.any():
-                reach = PD[np.array([node[2][i][0] for node in level], dtype=np.int64)] * self.AI
-                reach[~out] = never
-                soon = np.minimum(soon, reach)
         reach = PD[A[:, :, _CF_TILE]] * self.GH
         reach[A[:, :, _CF_LEFT] != 1] = never  # (back in the house: not after him for now)
-        mine = (t_pac[:, None, :] < np.minimum(reach, soon[:, None, :])) & cloud.INPD[None, None, :]
+        if Bc is None:
+            soon = np.full(t_pac.shape, never, dtype=np.int64)
+            for i in range(1, 5):
+                out = np.array([node[2][i][3] for node in level], dtype=bool)
+                if out.any():
+                    theirs = PD[np.array([node[2][i][0] for node in level], dtype=np.int64)] * self.AI
+                    theirs[~out] = never
+                    soon = np.minimum(soon, theirs)
+            reach = np.minimum(reach, soon[:, None, :])
+        else:
+            for i in range(4):
+                theirs = PD[Bc[:, :, i, 0]] * self.AI
+                theirs[Bc[:, :, i, 3] != 1] = never
+                reach = np.minimum(reach, theirs)
+        mine = (t_pac[:, None, :] < reach) & cloud.INPD[None, None, :]
         room = mine.sum(axis=2)
         danger = cloud.DANGER[np.minimum(room, len(cloud.DANGER) - 1)] * (A[:, :, _CF_ALIVE] == 1)
         share = danger.sum(axis=1) / float(K)
@@ -7969,7 +8564,10 @@ def _plan_model(game, planner, memory, now):
     """How the player's ghost is taken to move for planning; None: not known
     well enough to plan against (he then plays as before)."""
     if game.player_ghost_passive and game.ghost_autoplay_weights is None:
-        return planner.static() if PACMAN_PLANNER_STATIC else None
+        if PACMAN_PLANNER_STATIC:
+            return planner.static()
+        # no player's ghost in this game: the classic ghosts' own luck is still worth a cloud
+        return planner.cloud_model(PACMAN_CLOUD_MODEL) if (PACMAN_CLOUD and PACMAN_CLOUD_CLASSIC) else None
     if game.ghost_autoplay_weights is not None and not game.ghost_autoplay_hidden:
         key = player_ghost_policy_key(game.ghost_autoplay_weights)
         return planner.chaser(key) if key is not None else None
@@ -7977,7 +8575,11 @@ def _plan_model(game, planner, memory, now):
     if picture is not None or not (PACMAN_PLANNER_FITTED or PACMAN_CLOUD):
         return picture
     if getattr(game, "_pg_idle", False):
-        return None  # it is standing still: the models of a person have no such ghost in them
+        # it is standing still: the models of a person have no such ghost in them. The classic ghosts'
+        # own luck is still worth a cloud (see PACMAN_CLOUD_IDLE)
+        if PACMAN_CLOUD and PACMAN_CLOUD_CLASSIC and PACMAN_CLOUD_IDLE:
+            return planner.cloud_model(PACMAN_CLOUD_MODEL)
+        return None
     if PACMAN_CLOUD:
         return planner.cloud_model(PACMAN_CLOUD_MODEL)
     return planner.fitted(PACMAN_PLANNER_FITTED_MODEL)
@@ -8013,6 +8615,9 @@ def plan_pacman_step(game, now):
     if cloudy:
         track = getattr(game, "_cloud_track", None) if game.player_ghost_seen else None
         memory["track"] = (track or _CloudTrack()).fields()
+        if ((game.player_ghost_passive and game.ghost_autoplay_weights is None)
+                or (PACMAN_CLOUD_IDLE and getattr(game, "_pg_idle", False))):
+            memory["track"] = None  # (no player's ghost, or one standing still: see search_cloud)
         if PACMAN_CLOUD_MODE == "marks":
             # he decides move by move; the cloud's marks for this decision (worked out since his last
             # move) go into that decision's scoring (see choose_pacman_step)
@@ -8022,6 +8627,7 @@ def plan_pacman_step(game, now):
                     and pending["root"] is not None and pending["root"][0] == state[0]):
                 _CLOUD_MARKS["at"] = game.pacman_position
                 _CLOUD_MARKS["risk"] = {planner.tiles[tile]: risk for tile, risk in pending["steps"]}
+                _CLOUD_MARKS["free"] = memory["track"] is None and not game.ghost_has_left_house
                 memory["stats"]["marked"] = memory["stats"].get("marked", 0) + 1
                 memory["stats"]["risky"] = memory["stats"].get("risky", 0) + (
                     1 if max(risk for _tile, risk in pending["steps"]) > min(risk for _tile, risk in pending["steps"]) else 0)
@@ -8179,6 +8785,34 @@ class Game:
         the maze."""
         size = 34
         return pygame.Rect(SCREEN_WIDTH - size - 10, GRID_H * CELL_SIZE + (HUD_HEIGHT - size) // 2, size, size)
+
+    batch_done = 0  # games finished in the run in hand (see BATCH_GAMES); a real game reads it in run()
+
+    def batch_counter_text(self):
+        if self.batch_done >= BATCH_GAMES:
+            return "Run %d/%d complete - click here to start the next" % (self.batch_done, BATCH_GAMES)
+        return "Run %d/%d" % (self.batch_done, BATCH_GAMES)
+
+    def batch_counter_rect(self):
+        """Where the run counter sits: beside the speaker button, under the
+        status line (the bar has no room for both on one line)."""
+        mute = self.mute_button_rect()
+        width, height = self.small_font.size(self.batch_counter_text())
+        return pygame.Rect(mute.left - width - 10, mute.bottom - height + 2, width, height)
+
+    def draw_batch_counter(self):
+        """Games finished / games wanted for this run; green once it is complete."""
+        rect = self.batch_counter_rect()
+        complete = self.batch_done >= BATCH_GAMES
+        colour = (150, 240, 170) if complete and rect.collidepoint(pygame.mouse.get_pos()) else (
+            (120, 220, 140) if complete else GHOST_BLUE)
+        self.screen.blit(self.small_font.render(self.batch_counter_text(), True, colour), rect.topleft)
+
+    def click_batch_counter(self):
+        """A click on the counter: once the run is complete, the next one starts at 0."""
+        if self.batch_done >= BATCH_GAMES:
+            self.batch_done = 0
+            _batch_save(0)
 
     def toggle_mute(self):
         """M, or a click on the speaker button: every sound off, or on again.
@@ -8777,10 +9411,18 @@ class Game:
             self.ghost_last_move if self.ghost_last_move > now else 0,
         )
         hold = self._pg_hold = (hold[0], hold[1], free_from)
+        idle_static = False
         hold_until = 0
         hold_in_house = not self.ghost_has_left_house
         if PACMAN_HOLD_FACTOR and now - free_from >= (PACMAN_HOLD_MIN_MS if hold_in_house else PACMAN_HOLD_MIN_OUT_MS):
             hold_until = now + min(PACMAN_HOLD_CAP_MS, PACMAN_HOLD_FACTOR * (now - free_from))
+        if (PACMAN_IDLE_STATIC_MS and hold_until and now - free_from >= PACMAN_IDLE_STATIC_MS
+                and player_mode != "static"):
+            # Idle this long: nobody is driving it (see PACMAN_IDLE_STATIC_MS). The moment it moves, free_from
+            # starts again and it is a chaser once more. (Not a ghost already known to have no driver, which
+            # waits in the house in training games: nothing changes for it, the worst-case check included.)
+            ghost_model, player_mode = None, "static"
+            idle_static = True
         log_decision = PACMAN_DECISION_LOG and self._real_game()
         if log_decision:
             PACMAN_DECISION_TRACE = []
@@ -8823,6 +9465,7 @@ class Game:
                     "hold_until": hold_until,
                     "hold_tiles": hold[1] if (hold_until and len(hold[1]) > 1) else (),
                     "hold_credit": hold_in_house or PACMAN_HOLD_CREDIT_OUT,
+                    "idle_static": idle_static,
                 },
             )
         if log_decision:
@@ -8915,6 +9558,10 @@ class Game:
         self.game_over = True
         self.outcome = outcome
         _cloud_flush(self)  # what the player's ghost did in this game: the odds learn from it (PACMAN_CLOUD_LEARN)
+        if self._plan_live and self.ghost_autoplay_weights is None:
+            # a finished game steered by a person counts towards the run in hand (see BATCH_GAMES)
+            self.batch_done = _batch_done() + 1
+            _batch_save(self.batch_done)
         self.result_message = GAME_OVER_STYLES[outcome]["title"]
         self.play_sound({"ghost_win": "caught", "maze_cleared": "cleared"}.get(outcome, "stalemate"))
 
@@ -9248,8 +9895,9 @@ class Game:
         status_surface = self.small_font.render(status, True, WHITE)
         self.screen.blit(
             status_surface,
-            (self.mute_button_rect().left - status_surface.get_width() - 10, hud_y + 15),
+            (self.mute_button_rect().left - status_surface.get_width() - 10, hud_y + 7),
         )
+        self.draw_batch_counter()
         self.draw_mute_button()
 
         if self.game_over:
@@ -9319,6 +9967,7 @@ class Game:
     def run(self):
         running = True
         self._plan_live = True
+        self.batch_done = _batch_done()
         self._plan_worker = start_plan_worker()
         key_directions = {
             pygame.K_UP: (0, -1), pygame.K_w: (0, -1),
@@ -9335,6 +9984,8 @@ class Game:
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                     if self.mute_button_rect().collidepoint(event.pos):
                         self.toggle_mute()
+                    elif self.batch_counter_rect().collidepoint(event.pos):
+                        self.click_batch_counter()
                 elif event.type == pygame.KEYDOWN:
                     if event.key in (pygame.K_ESCAPE, pygame.K_q):
                         running = False
